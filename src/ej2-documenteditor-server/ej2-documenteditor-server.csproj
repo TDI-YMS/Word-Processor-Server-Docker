@@ -1,58 +1,22 @@
-﻿<Project Sdk="Microsoft.NET.Sdk.Web">
+<Project Sdk="Microsoft.NET.Sdk.Web">
 
   <PropertyGroup>
-    <TargetFramework>net6.0</TargetFramework>
-    <PublishWithAspNetCoreTargetManifest>false</PublishWithAspNetCoreTargetManifest>
-    <DockerDefaultTargetOS>Linux</DockerDefaultTargetOS>
-    <DockerComposeProjectPath>..\docker-compose.dcproj</DockerComposeProjectPath>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>EJ2DocumentEditorServer</RootNamespace>
   </PropertyGroup>
 
   <ItemGroup>
-    <None Remove="Data\dict\customDict.dic" />
-    <None Remove="Data\dict\en_US.aff" />
-    <None Remove="Data\dict\en_US.dic" />
-    <None Remove="Data\dict\Getting Started.docx" />
+    <None Remove="Data\dict\**" />
+    <Content Remove="Data\dict\**" />
+    <Content Include="Data\dict\**" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <!-- Pinned: a Syncfusion licence key only covers its own major version (24 here, as in the frontend's
+       @syncfusion/ej2-react-documenteditor), and an unlicensed server writes an evaluation notice into documents. -->
   <ItemGroup>
-    <Content Include="Data\dict\customDict.dic">
-      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
-    </Content>
-    <Content Include="Data\dict\en_US.aff">
-      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
-    </Content>
-    <Content Include="Data\dict\en_US.dic">
-      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
-    </Content>
-    <Content Include="Data\dict\Getting Started.docx">
-      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
-    </Content>
-  </ItemGroup>
-
-  <ItemGroup>
-    <Folder Include="Models\" />
-    <Folder Include="wwwroot\" />
-  </ItemGroup>
-
-	<ItemGroup>
-    <DotNetCliToolReference Include="Microsoft.VisualStudio.Web.CodeGeneration.Tools" Version="2.0.2" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <PackageReference Include="Microsoft.AspNetCore.Mvc.NewtonsoftJson" Version="6.0.21" />
-    <PackageReference Include="Microsoft.AspNetCore.OData" Version="7.0.1" />
-    <PackageReference Include="Microsoft.EntityFrameworkCore.SqlServer" Version="2.1.0" />
-    <PackageReference Include="Microsoft.EntityFrameworkCore.Tools" Version="2.1.0" />
-	 <PackageReference Include="Microsoft.VisualStudio.Azure.Containers.Tools.Targets" Version="1.17.2" />
-    <PackageReference Include="Npgsql" Version="4.0.2" />
-    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="2.1.1.1" />
-    <PackageReference Include="Syncfusion.Compression.Net.Core" Version="*" />
-    <PackageReference Include="Syncfusion.OfficeChart.Net.Core" Version="*" />
-    <PackageReference Include="Syncfusion.EJ2.WordEditor.AspNet.Core" Version="*" />
-	<PackageReference Include="Syncfusion.EJ2.SpellChecker.AspNet.Core" Version="*" />
-	<PackageReference Include="System.Drawing.Common" Version="4.*" />	
-	<PackageReference Include="System.Linq.Dynamic.Core" Version="1.0.9.2" />
-  <PackageReference Include="System.Runtime.CompilerServices.Unsafe" Version="4.*" />
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.NewtonsoftJson" Version="8.0.11" />
+    <PackageReference Include="Syncfusion.EJ2.WordEditor.AspNet.Core" Version="24.1.46" />
+    <PackageReference Include="Syncfusion.EJ2.SpellChecker.AspNet.Core" Version="24.1.46" />
   </ItemGroup>
 
 </Project>

@@ -1,24 +1,15 @@
-FROM mcr.microsoft.com/dotnet/aspnet:6.0 AS base
-WORKDIR /app
-EXPOSE 80
-ENV SYNCFUSION_LICENSE_KEY=""
-ENV SPELLCHECK_DICTIONARY_PATH=""
-ENV SPELLCHECK_JSON_FILENAME=""
-ENV SPELLCHECK_CACHE_COUNT=""
-FROM mcr.microsoft.com/dotnet/sdk:6.0 AS build
-
+FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
 WORKDIR /source
-COPY ["src/ej2-documenteditor-server/ej2-documenteditor-server.csproj", "./ej2-documenteditor-server/ej2-documenteditor-server.csproj"]
-COPY ["src/ej2-documenteditor-server/NuGet.Config", "./ej2-documenteditor-server/"]
-RUN dotnet restore "./ej2-documenteditor-server/ej2-documenteditor-server.csproj"
-COPY . .
-WORKDIR "/source/src"
-RUN dotnet build -c Release -o /app
+COPY src/ej2-documenteditor-server/ej2-documenteditor-server.csproj src/ej2-documenteditor-server/NuGet.Config ./
+RUN dotnet restore
+COPY src/ej2-documenteditor-server/ ./
+RUN dotnet publish -c Release -o /app --no-restore
 
-FROM build AS publish
-RUN dotnet publish -c Release -o /app
-
-FROM base AS final
+FROM mcr.microsoft.com/dotnet/aspnet:8.0
 WORKDIR /app
-COPY --from=publish /app .
+COPY --from=build /app .
+# Port 80, which every deployment already routes to. Docker lets a non-root user bind it
+# (net.ipv4.ip_unprivileged_port_start is 0 in a container's own network namespace).
+ENV ASPNETCORE_HTTP_PORTS=80
+USER $APP_UID
 ENTRYPOINT ["dotnet", "ej2-documenteditor-server.dll"]

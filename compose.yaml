@@ -1,8 +1,9 @@
+# Local testing. The server keeps no files, so it needs no volume.
 services:
   syncfusion:
     build: .
-    image: word-processor-server:0.1
-    volumes:
-      - ./files:/app/Data/files
+    image: word-processor-server:local
+    environment:
+      SYNCFUSION_LICENSE_KEY: ${SYNCFUSION_LICENSE_KEY:-}
     ports:
-      - 8081:80
+      - 127.0.0.1:8081:80

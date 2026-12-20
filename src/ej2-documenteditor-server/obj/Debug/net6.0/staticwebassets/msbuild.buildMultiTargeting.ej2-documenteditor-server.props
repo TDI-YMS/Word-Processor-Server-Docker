@@ -1,3 +1,0 @@
-﻿<Project>
-  <Import Project="../build/ej2-documenteditor-server.props" />
-</Project>

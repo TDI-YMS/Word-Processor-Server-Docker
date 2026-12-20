@@ -1,55 +1,40 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Threading.Tasks;
-using Microsoft.AspNetCore.Mvc;
-using System.Net.Http;
-using System.Text;
+using System;
 using System.IO;
+using System.Threading.Tasks;
 using Microsoft.AspNetCore.Cors;
-using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Syncfusion.EJ2.DocumentEditor;
+using Syncfusion.EJ2.SpellChecker;
 using WDocument = Syncfusion.DocIO.DLS.WordDocument;
 using WFormatType = Syncfusion.DocIO.FormatType;
-using Syncfusion.EJ2.SpellChecker;
-using System.Diagnostics;
 
 namespace EJ2DocumentEditorServer.Controllers
 {
+    /// <summary>
+    /// Converts documents for the Syncfusion editor, from what each request carries. Nothing is read from or written to
+    /// disk, and no address is fetched: the YMS API stores the documents.
+    /// </summary>
     [Route("api/[controller]")]
     public class DocumentEditorController : Controller
     {
-        private readonly IHostingEnvironment _hostingEnvironment;
-        string path;
-        string uploadPath;
-        public DocumentEditorController(IHostingEnvironment hostingEnvironment)
-        {
-            _hostingEnvironment = hostingEnvironment;
-            path = Startup.path;
-            uploadPath = Startup.uploadPath;
-        }
+        private const string Docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+        private const long MaxDocumentBytes = 100L * 1024 * 1024;
 
-        [AcceptVerbs("Post")]
-        [HttpPost]
-        [EnableCors("AllowAllOrigins")]
-        [Route("Import")]
+        // A Word file in, the editor's document (SFDT) out.
+        [HttpPost("Import")]
+        [RequestSizeLimit(MaxDocumentBytes)]
         public string Import(IFormCollection data)
         {
             if (data.Files.Count == 0)
                 return null;
-            Stream stream = new MemoryStream();
-            IFormFile file = data.Files[0];
-            int index = file.FileName.LastIndexOf('.');
-            string type = index > -1 && index < file.FileName.Length - 1 ?
-                file.FileName.Substring(index) : ".docx";
+            var file = data.Files[0];
+            using var stream = new MemoryStream();
             file.CopyTo(stream);
             stream.Position = 0;
 
-            //Hooks MetafileImageParsed event.
             WordDocument.MetafileImageParsed += OnMetafileImageParsed;
-            WordDocument document = WordDocument.Load(stream, GetFormatType(type.ToLower()));
-            //Unhooks MetafileImageParsed event.
+            WordDocument document = WordDocument.Load(stream, GetFormatType(Path.GetExtension(file.FileName) is { Length: > 1 } extension ? extension.ToLowerInvariant() : ".docx"));
             WordDocument.MetafileImageParsed -= OnMetafileImageParsed;
 
             string json = Newtonsoft.Json.JsonConvert.SerializeObject(document);
@@ -57,40 +42,83 @@ namespace EJ2DocumentEditorServer.Controllers
             return json;
         }
 
-        //Converts Metafile to raster image.
-        private static void OnMetafileImageParsed(object sender, MetafileImageParsedEventArgs args)
+        // The editor's document (SFDT) as the request body in, a .docx out. Only the YMS API calls this, to store a
+        // form document, so it is not offered to browsers: the proxy doesn't route it and CORS doesn't allow it.
+        [HttpPost("Convert")]
+        [DisableCors]
+        [RequestSizeLimit(MaxDocumentBytes)]
+        public async Task<IActionResult> Convert()
         {
-            //You can write your own method definition for converting metafile to raster image using any third-party image converter.
-            args.ImageStream = ConvertMetafileToRasterImage(args.MetafileStream);
-        }
+            using var reader = new StreamReader(Request.Body);
+            var sfdt = await reader.ReadToEndAsync();
+            if (string.IsNullOrWhiteSpace(sfdt))
+                return BadRequest("No document was sent");
 
-        private static Stream ConvertMetafileToRasterImage(Stream ImageStream)
-        {
-            //Here we are loading a default raster image as fallback.
-            Stream imgStream = GetManifestResourceStream("ImageNotFound.jpg");
-            return imgStream;
-            //To do : Write your own logic for converting metafile to raster image using any third-party image converter(Syncfusion doesn't provide any image converter).
-        }
-
-        private static Stream GetManifestResourceStream(string fileName)
-        {
-            System.Reflection.Assembly execAssembly = typeof(WDocument).Assembly;
-            string[] resourceNames = execAssembly.GetManifestResourceNames();
-            foreach (string resourceName in resourceNames)
+            WDocument document;
+            try
             {
-                if (resourceName.EndsWith("." + fileName))
-                {
-                    fileName = resourceName;
-                    break;
-                }
+                document = WordDocument.Save(sfdt);
             }
-            return execAssembly.GetManifestResourceStream(fileName);
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                return BadRequest("The document could not be read");
+            }
+
+            var output = new MemoryStream();
+            document.Save(output, WFormatType.Docx);
+            document.Close();
+            output.Position = 0;
+            return File(output, Docx);
         }
 
-        [AcceptVerbs("Post")]
-        [HttpPost]
-        [EnableCors("AllowAllOrigins")]
-        [Route("SpellCheck")]
+        // A .docx from the browser in, the file in the format its name asks for out.
+        [HttpPost("Export")]
+        [RequestSizeLimit(MaxDocumentBytes)]
+        public FileStreamResult Export(IFormCollection data)
+        {
+            if (data.Files.Count == 0)
+                return null;
+            string fileName = GetValue(data, "filename");
+            string name = fileName;
+            int index = name.LastIndexOf('.');
+            string format = index > -1 && index < name.Length - 1 ? name.Substring(index) : ".doc";
+            Stream stream = new MemoryStream();
+            string contentType = "";
+            WDocument document = GetDocument(data);
+            if (format == ".pdf")
+            {
+                contentType = "application/pdf";
+            }
+            else
+            {
+                WFormatType type = GetWFormatType(format);
+                switch (type)
+                {
+                    case WFormatType.Rtf:
+                        contentType = "application/rtf";
+                        break;
+                    case WFormatType.WordML:
+                        contentType = "application/xml";
+                        break;
+                    case WFormatType.Dotx:
+                        contentType = "application/vnd.openxmlformats-officedocument.wordprocessingml.template";
+                        break;
+                    case WFormatType.Doc:
+                    case WFormatType.Dot:
+                        contentType = "application/msword";
+                        break;
+                }
+                document.Save(stream, type);
+            }
+            document.Close();
+            stream.Position = 0;
+            return new FileStreamResult(stream, contentType)
+            {
+                FileDownloadName = fileName
+            };
+        }
+
+        [HttpPost("SpellCheck")]
         public string SpellCheck([FromBody] SpellCheckJsonData spellChecker)
         {
             try
@@ -104,17 +132,8 @@ namespace EJ2DocumentEditorServer.Controllers
                 return "{\"SpellCollection\":[],\"HasSpellingError\":false,\"Suggestions\":null}";
             }
         }
-        // GET api/values
-        [HttpGet]
-        public IEnumerable<string> Get()
-        {
-            return new string[] { "value1", "value2" };
-        }
 
-        [AcceptVerbs("Post")]
-        [HttpPost]
-        [EnableCors("AllowAllOrigins")]
-        [Route("SpellCheckByPage")]
+        [HttpPost("SpellCheckByPage")]
         public string SpellCheckByPage([FromBody] SpellCheckJsonData spellChecker)
         {
             try
@@ -129,6 +148,34 @@ namespace EJ2DocumentEditorServer.Controllers
             }
         }
 
+        [HttpPost("SystemClipboard")]
+        public string SystemClipboard([FromBody] CustomParameter param)
+        {
+            if (string.IsNullOrEmpty(param?.content))
+                return "";
+            try
+            {
+                WordDocument.MetafileImageParsed += OnMetafileImageParsed;
+                WordDocument document = WordDocument.LoadString(param.content, GetFormatType(param.type.ToLower()));
+                WordDocument.MetafileImageParsed -= OnMetafileImageParsed;
+                string json = Newtonsoft.Json.JsonConvert.SerializeObject(document);
+                document.Dispose();
+                return json;
+            }
+            catch (Exception)
+            {
+                return "";
+            }
+        }
+
+        [HttpPost("RestrictEditing")]
+        public string[] RestrictEditing([FromBody] CustomRestrictParameter param)
+        {
+            if (string.IsNullOrEmpty(param?.passwordBase64))
+                return null;
+            return WordDocument.ComputeHash(param.passwordBase64, param.saltBase64, param.spinCount);
+        }
+
         public class SpellCheckJsonData
         {
             public int LanguageID { get; set; }
@@ -136,7 +183,6 @@ namespace EJ2DocumentEditorServer.Controllers
             public bool CheckSpelling { get; set; }
             public bool CheckSuggestion { get; set; }
             public bool AddWord { get; set; }
-
         }
 
         public class CustomParameter
@@ -145,115 +191,33 @@ namespace EJ2DocumentEditorServer.Controllers
             public string type { get; set; }
         }
 
-        [AcceptVerbs("Post")]
-        [HttpPost]
-        [EnableCors("AllowAllOrigins")]
-        [Route("SystemClipboard")]
-        public string SystemClipboard([FromBody] CustomParameter param)
-        {
-            if (param.content != null && param.content != "")
-            {
-                try
-                {
-                    //Hooks MetafileImageParsed event.
-                    WordDocument.MetafileImageParsed += OnMetafileImageParsed;
-                    WordDocument document = WordDocument.LoadString(param.content, GetFormatType(param.type.ToLower()));
-                    //Unhooks MetafileImageParsed event.
-                    WordDocument.MetafileImageParsed -= OnMetafileImageParsed;
-                    string json = Newtonsoft.Json.JsonConvert.SerializeObject(document);
-                    document.Dispose();
-                    return json;
-                }
-                catch (Exception)
-                {
-                    return "";
-                }
-            }
-            return "";
-        }
-
         public class CustomRestrictParameter
         {
             public string passwordBase64 { get; set; }
             public string saltBase64 { get; set; }
             public int spinCount { get; set; }
         }
-        public class UploadDocument
+
+        // Syncfusion has no metafile converter: a metafile image shows as its "image not found" picture.
+        private static void OnMetafileImageParsed(object sender, MetafileImageParsedEventArgs args)
         {
-            public string DocumentName { get; set; }
-        }
-        [AcceptVerbs("Post")]
-        [HttpPost]
-        [EnableCors("AllowAllOrigins")]
-        [Route("RestrictEditing")]
-        public string[] RestrictEditing([FromBody] CustomRestrictParameter param)
-        {
-            if (param.passwordBase64 == "" && param.passwordBase64 == null)
-                return null;
-            return WordDocument.ComputeHash(param.passwordBase64, param.saltBase64, param.spinCount);
+            args.ImageStream = GetManifestResourceStream("ImageNotFound.jpg");
         }
 
+        private static Stream GetManifestResourceStream(string fileName)
+        {
+            var assembly = typeof(WDocument).Assembly;
+            foreach (var resourceName in assembly.GetManifestResourceNames())
+            {
+                if (resourceName.EndsWith("." + fileName))
+                    return assembly.GetManifestResourceStream(resourceName);
+            }
+            return assembly.GetManifestResourceStream(fileName);
+        }
 
-        [AcceptVerbs("Post")]
-        [HttpPost]
-        [EnableCors("AllowAllOrigins")]
-        [Route("LoadDefault")]
-        public string LoadDefault()
-        {
-            Stream stream = System.IO.File.OpenRead("App_Data/GettingStarted.docx");
-            stream.Position = 0;
-
-            WordDocument document = WordDocument.Load(stream, FormatType.Docx);
-            string json = Newtonsoft.Json.JsonConvert.SerializeObject(document);
-            document.Dispose();
-            return json;
-        }
-        [HttpPost]
-        [EnableCors("AllowAllOrigins")]
-        [Route("LoadDocument")]
-        public string LoadDocument([FromForm] UploadDocument uploadDocument)
-        {
-            string documentPath = Path.Combine(path, uploadDocument.DocumentName);
-            Stream stream = null;
-            if (System.IO.File.Exists(documentPath))
-            {
-                byte[] bytes = System.IO.File.ReadAllBytes(documentPath);
-                stream = new MemoryStream(bytes);
-            }
-            else
-            {
-                bool result = Uri.TryCreate(uploadDocument.DocumentName, UriKind.Absolute, out Uri uriResult)
-                    && (uriResult.Scheme == Uri.UriSchemeHttp || uriResult.Scheme == Uri.UriSchemeHttps);
-                if (result)
-                {
-                    stream = GetDocumentFromURL(uploadDocument.DocumentName).Result;
-                    if (stream != null)
-                        stream.Position = 0;
-                }
-            }
-            WordDocument document = WordDocument.Load(stream, FormatType.Docx);
-            string json = Newtonsoft.Json.JsonConvert.SerializeObject(document);
-            document.Dispose();
-            return json;
-        }
-        async Task<MemoryStream> GetDocumentFromURL(string url)
-        {
-            var client = new HttpClient(); ;
-            var response = await client.GetAsync(url);
-            var rawStream = await response.Content.ReadAsStreamAsync();
-            if (response.IsSuccessStatusCode)
-            {
-                MemoryStream docStream = new MemoryStream();
-                rawStream.CopyTo(docStream);
-                return docStream;
-            }
-            else { return null; }
-        }
         internal static FormatType GetFormatType(string format)
         {
-            if (string.IsNullOrEmpty(format))
-                throw new NotSupportedException("EJ2 DocumentEditor does not support this file format.");
-            switch (format.ToLower())
+            switch (format?.ToLower())
             {
                 case ".dotx":
                 case ".docx":
@@ -275,11 +239,10 @@ namespace EJ2DocumentEditorServer.Controllers
                     throw new NotSupportedException("EJ2 DocumentEditor does not support this file format.");
             }
         }
+
         internal static WFormatType GetWFormatType(string format)
         {
-            if (string.IsNullOrEmpty(format))
-                throw new NotSupportedException("EJ2 DocumentEditor does not support this file format.");
-            switch (format.ToLower())
+            switch (format?.ToLower())
             {
                 case ".dotx":
                     return WFormatType.Dotx;
@@ -306,121 +269,15 @@ namespace EJ2DocumentEditorServer.Controllers
             }
         }
 
-        [AcceptVerbs("Post")]
-        [HttpPost]
-        [EnableCors("AllowAllOrigins")]
-        [Route("Export")]
-        public FileStreamResult Export(IFormCollection data)
+        private static string GetValue(IFormCollection data, string key) =>
+            data.TryGetValue(key, out var values) && values.Count > 0 ? values[0] : "";
+
+        private static WDocument GetDocument(IFormCollection data)
         {
-            if (data.Files.Count == 0)
-                return null;
-            string fileName = this.GetValue(data, "filename");
-            string name = fileName;
-            int index = name.LastIndexOf('.');
-            string format = index > -1 && index < name.Length - 1 ?
-                name.Substring(index) : ".doc";
-            if (string.IsNullOrEmpty(name))
-            {
-                name = "Document1";
-            }
-            Stream stream = new MemoryStream();
-            string contentType = "";
-            WDocument document = this.GetDocument(data);
-            if (format == ".pdf")
-            {
-                contentType = "application/pdf";
-            }
-            else
-            {
-                WFormatType type = GetWFormatType(format);
-                switch (type)
-                {
-                    case WFormatType.Rtf:
-                        contentType = "application/rtf";
-                        break;
-                    case WFormatType.WordML:
-                        contentType = "application/xml";
-                        break;
-                    case WFormatType.Dotx:
-                        contentType = "application/vnd.openxmlformats-officedocument.wordprocessingml.template";
-                        break;
-                    case WFormatType.Doc:
-                        contentType = "application/msword";
-                        break;
-                    case WFormatType.Dot:
-                        contentType = "application/msword";
-                        break;
-                }
-                document.Save(stream, type);
-            }
-            document.Close();
+            using var stream = new MemoryStream();
+            data.Files[0].CopyTo(stream);
             stream.Position = 0;
-            return new FileStreamResult(stream, contentType)
-            {
-                FileDownloadName = fileName
-            };
-        }
-
-        [AcceptVerbs("Post")]
-        [HttpPost]
-        [EnableCors("AllowAllOrigins")]
-        [Route("Save")]
-        public void Save([FromBody] SaveParameter data)
-        {
-
-            string name = data.FileName;
-            string documentPath = Path.Combine(uploadPath, name);
-            Console.Write("Document path: " + documentPath);
-            string format = RetrieveFileType(name);
-            if (string.IsNullOrEmpty(name))
-            {
-                name = "Document1.doc";
-            }
-            WDocument document = WordDocument.Save(data.Content);
-            // Use Path.Combine(path, filename) where path is set as env var?
-            FileStream fileStream = new FileStream(documentPath, FileMode.OpenOrCreate, FileAccess.ReadWrite);
-            document.Save(fileStream, GetWFormatType(format));
-            document.Close();
-            fileStream.Close();
-        }
-
-        public class SaveParameter
-        {
-            public string Content { get; set; }
-            public string FileName { get; set; }
-        }
-
-        private string RetrieveFileType(string name)
-        {
-            int index = name.LastIndexOf('.');
-            string format = index > -1 && index < name.Length - 1 ?
-                name.Substring(index) : ".doc";
-            return format;
-        }
-
-        private string GetValue(IFormCollection data, string key)
-        {
-            if (data.ContainsKey(key))
-            {
-                string[] values = data[key];
-                if (values.Length > 0)
-                {
-                    return values[0];
-                }
-            }
-            return "";
-        }
-        private WDocument GetDocument(IFormCollection data)
-        {
-            Stream stream = new MemoryStream();
-            IFormFile file = data.Files[0];
-            file.CopyTo(stream);
-            stream.Position = 0;
-
-            WDocument document = new WDocument(stream, WFormatType.Docx);
-            stream.Dispose();
-            return document;
+            return new WDocument(stream, WFormatType.Docx);
         }
     }
-
 }
